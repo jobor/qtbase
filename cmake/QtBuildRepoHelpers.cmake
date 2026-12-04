@@ -825,7 +825,7 @@ macro(qt_build_tests)
 
     # Create the HAP bundle target before any tests register, so each test can
     # attach itself as a dependency via add_dependencies in qt_internal_add_test.
-    if(OHOS AND COMMAND qt_internal_add_harmonyos_test_bundle)
+    if(OHOS AND NOT QT_FORCE_BUILD_TOOLS AND COMMAND qt_internal_add_harmonyos_test_bundle)
         qt_internal_add_harmonyos_test_bundle()
     endif()
 

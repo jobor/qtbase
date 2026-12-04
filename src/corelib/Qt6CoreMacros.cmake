@@ -759,8 +759,9 @@ function(_qt_internal_create_executable target)
     # MODULE libraries (application modules) that are loaded via dlopen() at runtime.
     # A native HarmonyOS build (CMAKE_CROSSCOMPILING is FALSE) builds real
     # executables instead, so that build-time host tools such as moc and rcc can run
-    # on the build machine.
-    if(ANDROID OR (OHOS AND CMAKE_CROSSCOMPILING))
+    # on the build machine. So does a cross build of Qt with QT_FORCE_BUILD_TOOLS, whose
+    # tools and applications are meant to run on the HarmonyOS device.
+    if(ANDROID OR (OHOS AND CMAKE_CROSSCOMPILING AND NOT QT_FORCE_BUILD_TOOLS))
         list(REMOVE_ITEM ARGN "WIN32" "MACOSX_BUNDLE")
         cmake_policy(PUSH)
         __qt_internal_set_cmp0156()

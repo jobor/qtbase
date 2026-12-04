@@ -524,7 +524,10 @@ if(ANDROID)
 endif()
 
 if(OHOS)
-    _qt_internal_add_harmonyos_executable_finalizer(Core)
+    # The finalizer creates application packages, which a build with forced tools doesn't need.
+    if(NOT QT_FORCE_BUILD_TOOLS)
+        _qt_internal_add_harmonyos_executable_finalizer(Core)
+    endif()
     qt_internal_add_harmonyos_permission(Core
         NAME ohos.permission.STORE_PERSISTENT_DATA
     )
