@@ -1,0 +1,16 @@
+{
+  "dependencies": [
+    "brotli",
+    "expat",
+    "fontconfig",
+    {
+      "name": "freetype",
+      "default-features": false,
+      "features": [ "brotli", "png", "zlib" ]
+    },
+    "icu",
+    "libjpeg-turbo",
+    "libpng",
+    "node-addon-api"
+  ]
+}

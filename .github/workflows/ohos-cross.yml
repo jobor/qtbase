@@ -1,0 +1,168 @@
+# Qt for HarmonyOS with on-device tools, from public software only.
+#
+# Cross-builds qtbase on Linux with QT_FORCE_BUILD_TOOLS=ON, so the tools are
+# HarmonyOS executables too. Third-party libraries come from upstream vcpkg
+# with the overlay ports in .github/ohos-cross/vcpkg. The tools are then run
+# in dockerharmony on an arm64 runner.
+
+name: OHOS cross build
+
+on:
+  push:
+    branches:
+      - ohos-cross-ci
+  workflow_dispatch:
+    inputs:
+      prefix:
+        description: "Install prefix on the device"
+        type: string
+        default: /opt/qt-ohos
+      sdk_version:
+        description: "OpenHarmony SDK version, as setup-ohos-sdk names it"
+        type: string
+        default: "6.1"
+
+concurrency:
+  group: ohos-cross-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PREFIX: ${{ inputs.prefix || '/opt/qt-ohos' }}
+  OHOS_SDK_VERSION: ${{ inputs.sdk_version || '6.1' }}
+  VCPKG_COMMIT: af2c387aa62cf2d0909cd50f4049f2bee1ab682b
+  DOCKERHARMONY: hqzing/dockerharmony:7.0
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+
+  build:
+    name: cross build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      contents: read
+    env:
+      SRC: ${{ github.workspace }}/source
+      WORK: ${{ github.workspace }}/work
+      VCPKG_INSTALLED: ${{ github.workspace }}/vcpkg-installed/arm64-ohos-qt
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: source
+
+      - name: reclaim disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc "$AGENT_TOOLSDIRECTORY"
+          df -h /
+
+      # autotools are for the icu port.
+      - name: install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build autoconf autoconf-archive automake libtool pkg-config
+          cmake --version | head -1
+
+      - uses: openharmony-rs/setup-ohos-sdk@b312caf8a43bb836aa24c08f65f97e1f09a89cad # v1.0.1
+        with:
+          version: ${{ env.OHOS_SDK_VERSION }}
+          components: native
+
+      - name: set OHOS_SDK_ROOT
+        run: echo "OHOS_SDK_ROOT=$OHOS_NDK_HOME" >> "$GITHUB_ENV"
+
+      - name: restore vcpkg packages
+        id: vcpkg-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: vcpkg-installed
+          key: vcpkg-${{ env.VCPKG_COMMIT }}-${{ env.OHOS_SDK_VERSION }}-${{ hashFiles('source/.github/ohos-cross/vcpkg/**') }}
+
+      - name: vcpkg packages
+        if: steps.vcpkg-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --filter=tree:0 https://github.com/microsoft/vcpkg.git
+          git -C vcpkg checkout -q "$VCPKG_COMMIT"
+          vcpkg/bootstrap-vcpkg.sh -disableMetrics
+          d="$SRC/.github/ohos-cross/vcpkg"
+          vcpkg/vcpkg install --x-manifest-root="$d" \
+            --x-install-root="$GITHUB_WORKSPACE/vcpkg-installed" \
+            --overlay-ports="$d/ports" --overlay-triplets="$d/triplets" \
+            --triplet=arm64-ohos-qt
+
+      # Saved right away, so that a later failure does not throw it away.
+      - name: save vcpkg packages
+        if: steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: vcpkg-installed
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
+
+      - name: host Qt
+        run: source/.github/ohos-cross/build.sh host
+
+      - name: cross build
+        run: source/.github/ohos-cross/build.sh target
+
+      - name: package
+        run: source/.github/ohos-cross/build.sh package
+
+      # Stubs for the platform libraries that dockerharmony lacks, built with
+      # the SDK compiler here because the arm64 runner has no SDK.
+      - name: dockerharmony stubs
+        run: |
+          mkdir -p dh-root stubs
+          docker create --platform linux/arm64 --name dh "$DOCKERHARMONY"
+          docker export dh | tar -x -C dh-root
+          docker rm dh
+          python3 -I source/.github/ohos-cross/gen-shims.py \
+            "$OHOS_SDK_NATIVE" stubs "$OHOS_SDK_NATIVE/llvm/bin/clang" dh-root
+          tar -C stubs -czf ohos-stubs.tar.gz .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qtbase-ohos-arm64
+          path: work/qtbase-ohos-arm64.tar.gz
+          compression-level: 0
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ohos-stubs
+          path: ohos-stubs.tar.gz
+          compression-level: 0
+
+      - name: disk usage
+        if: always()
+        run: df -h /
+
+  smoke:
+    name: smoke test
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: source
+          sparse-checkout: .github
+
+      - uses: actions/download-artifact@v4
+
+      # The binaries have an absolute RUNPATH, so they need the build prefix.
+      - name: unpack
+        run: |
+          sudo tar -xzf qtbase-ohos-arm64/qtbase-ohos-arm64.tar.gz -C /
+          mkdir stubs
+          tar -xzf ohos-stubs/ohos-stubs.tar.gz -C stubs
+
+      - name: run tools in dockerharmony
+        run: |
+          docker run --rm \
+            -v "$PWD/stubs:/system/lib64:ro" \
+            -v "$PREFIX:$PREFIX:ro" \
+            -v "$PWD/source/.github/ohos-cross:/ci:ro" \
+            "$DOCKERHARMONY" sh /ci/smoke-test.sh "$PREFIX"
